@@ -3,10 +3,11 @@
 
 一套用于智慧树（Zhihuishu）学习页的浏览器自动化脚本，解决"视频放着放着就停"和"ai弹窗题卡住进度"两类问题。
 
-提供两种形态：
+提供三种形态：
 
 - **Userscript**（推荐）：装 Tampermonkey 即可，跨设备可用，无需任何调试环境
 - **CDP 版**：通过 Chrome DevTools Protocol 注入，适合本机长期无人值守
+- **接口层**（只读）：直接调后端接口，不加载页面，见 [api/](api/README.md)——**目前只读，不写任何数据**
 
 > **使用须知**
 > 本项目仅做浏览器页面自动化，不修改平台数据、不代做计分测试。
@@ -79,6 +80,40 @@ node cdp\runner.mjs
 - `cdp/cdp.mjs` —— 极简 CDP 客户端（无第三方依赖）
 
 > `guard.js` 已自包含全部逻辑，页面内即可独立运行；`runner.mjs` 仅在需要真实鼠标事件时启用。
+
+---
+
+## 三、接口层（只读验证）
+
+`api/` 目录直接调 `studyservice-api.zhihuishu.com`，**不加载页面**，因此不受前端混淆和 DevTools 检测影响。
+
+```bash
+# 1. 把浏览器登录态导出到 api/cookie.json（格式见 api/README.md）
+# 2. 运行，只读，不提交任何进度
+node api/run.mjs
+```
+
+输出：
+
+```
+=== 只读探测 ===
+[lastVideoId] HTTP 200  code=0 请求成功
+[queryCourse] HTTP 200  code=0 请求成功
+[videolist]   HTTP 200  code=0 请求成功
+[readBefore]  HTTP 200  code=0 请求成功
+
+=== 课程结构（7 章）===
+绪言
+    写作与沟通的意义    videoId=54843191  lessonId=1001430326  6min
+...
+总计 31 个视频节点，已完成 0 个，剩余 31 个
+```
+
+已验证 6 个只读接口，请求体是 `secretStr=base64(AES-128-CBC(JSON))` + `dateFormate=毫秒时间戳`。密钥表、返回结构、易错点都在 [api/README.md](api/README.md)。
+
+**进度上报和弹题接口尚未实现**——那一步才开始写数据。
+
+> 接口层与上面两套的区别：油猴/CDP 是**真的在播放**，接口层是**直接和服务器对话**。后者更快，但性质不同，是否使用请自行判断。
 
 ---
 
@@ -159,6 +194,27 @@ const BANK = [
 **画中画 / 小窗不生效**
 脚本只处理顶层文档；视频被移入 PiP 或跨域 iframe 时探测不到。
 
+**从「我的学堂」点课程进去是白屏**
+这是平台自己的跳转链问题，不是脚本问题：首页卡片的跳转要经过一次客户端会话换取，那一步失败就会落到 `studyvideoh5`（旧版播放器）的白页上。**绕开办法是直接粘学习页地址**：
+
+```
+https://studywisdomh5.zhihuishu.com/study/index?recruitAndCourseId=<你的课程id>
+```
+
+课程 id 可以从首页课程卡片的链接里找，参数名是 `recruitAndCourseId`。
+
+**打开学习页就是白屏 / 页面突然卡死**
+旧版播放页（`studyvideoh5`）对前端做了混淆，**检测到 DevTools 打开就停止响应**。别按 F12，也别开设备模拟。新版 `studywisdomh5` 没有这层检测。
+
+**装了脚本但角标不出现，地址还停在 `studyvideoh5`**
+`@match` 只覆盖 `studywisdomh5`。两个域名的 DOM 完全不同（旧版没有 `.child` / `.ai-test-question-wrapper` 这些节点），**加上 `@match` 也不会生效**，必须换到新版学习页。
+
+**接口层报 `Request Header Or Cookie Too Large`**
+把浏览器所有 cookie 都塞进 header 了。只保留会发往 `studyservice-api.zhihuishu.com` 的那几条（`CASLOGC`、`CASTGC`、`jt-cas` 等），约 1KB 即可。
+
+**接口层报 `参数解码发生错误`**
+`queryCourse` / `videolist` 收的是 `recruitAndCourseId`（十六进制串），不是 `recruitId`。传错就是这个报错，别误判成登录失效。
+
 ---
 
 ## 目录结构
@@ -175,6 +231,11 @@ const BANK = [
 │   ├── cdp.mjs                  # 极简 CDP 客户端
 │   ├── launch.ps1               # 启动带调试端口的浏览器
 │   └── answerBank.json          # 题库
+├── api/                         # 接口层（只读）
+│   ├── crypto.mjs               # AES 加解密 / ev 混淆 / MD5 签名
+│   ├── client.mjs               # 请求封装
+│   ├── run.mjs                  # 只读探测与课程树打印
+│   └── README.md                # 接口清单与密钥表
 └── docs/
     └── selectors.md             # 选择器对照与自查方法
 ```

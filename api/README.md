@@ -56,8 +56,72 @@ queryCourse / videolist
       .videoId       视频 id
       .name
       .videoSec      时长（秒）
-      .isStudiedLesson  0/1     1 表示该节已完成
+      .isStudiedLesson  0/1     实测恒为 0，不可用于判断进度
 ```
+
+---
+
+## 完成判定（实测结论）
+
+**不要相信 `videolist` 里的标记。** 实测 31 个小节、7 个章节：
+
+| 字段 | 实测表现 | 可用性 |
+|---|---|---|
+| `videoLessons[].isStudiedLesson` | **恒为 0**，即使已看时长达到 101% | ❌ |
+| `videoChapterDtos[].learningLessonStatus` | 恒为 1 | ❌ |
+| `videoChapterDtos[].isPass` | 恒为 1 | ❌ |
+
+**唯一可信的进度数据是 `queryStuyInfo` 的 `studyTotalTime`（秒）**，配 `videolist` 的 `videoSec` 算覆盖率：
+
+```
+lessonId     已看s  总长s  覆盖%
+1001430327    641    633  101.3%
+1001430328    674    676   99.7%
+1001430329    655    656   99.8%
+```
+
+第一行已超 100%，`isStudiedLesson` 仍是 0 —— 该标记**不由观看时长驱动**，可能要到成绩聚合时才刷新。
+
+### 上报是事件驱动的
+
+播放中监听网络：**连续播放 61 秒，上报请求数 = 0**。只有这些时机会发 `saveDatabaseIntervalTimeV2`：
+
+- 暂停
+- 切节 / 离开页面
+- 播到结尾
+
+对脚本影响很大：**切节前不暂停，尾部进度就会丢**。实测丢掉 1~3 秒的视频全卡在 99.5% 附近。
+
+### 上报报文结构
+
+解密后的 `secretStr`（字段名混淆过）：
+
+```json
+{
+  "ewssw": "0,1,85,85,86,...",   // 观看点位，5 秒一个桶
+  "sdsew": "450413;1001602118;0;63924643;1001155123;0;39;455;00:10:01;dbzm5jgyzhs",
+  "zwsds": "MTM3MzI2NTE3OTQ=",    // base64 -> 13732651794
+  "courseId": 1000084483
+}
+```
+
+`sdsew` 用**正向**异或（密钥 `zzpttjd`）解出：
+
+```
+recruitId; lessonId; ?; videoId; chapterId; ?; 增量秒; 累计秒; 播放位置; 用户标识
+```
+
+注意是正向，不是源码里 `revEv` 的反向——一开始照抄反向会解出乱码。
+
+### 跳转会留下空洞
+
+点位是 5 秒桶，直接改 `currentTime` 会让中间桶缺失。实测 `seek +30` 后，上报里只剩 10 个连续点位。
+
+### 播完后无法再补
+
+视频播完重新进入，播放器直接停在 `duration`、`ended=true`，**不产生新时长**。要补只能回退十几秒重播——实测回退重播把 630 秒补到了 641 秒。
+
+---
 
 ## 用法
 

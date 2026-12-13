@@ -38,11 +38,13 @@ export function evEncode(data, key = 'zzpttjd') {
   return out;
 }
 
-/** ev -> 明文 */
+/** ev -> 明文（源码逻辑：字节反转后逐位异或，不要再反回去） */
 export function evDecode(ev, key = 'zzpttjd') {
   const bytes = [];
   for (let i = 0; i + 1 < ev.length; i += 2) bytes.push(parseInt(ev.slice(i, i + 2), 16));
-  return bytes.reverse().map((c, i) => String.fromCharCode(c ^ key.charCodeAt(i % key.length))).reverse().join('');
+  return bytes.reverse()
+    .map((c, i) => String.fromCharCode(c ^ key.charCodeAt(i % key.length)))
+    .join('');
 }
 
 /** 校内学分课签名 */

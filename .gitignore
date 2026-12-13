@@ -10,6 +10,7 @@ runner.err
 zhs-profile/
 api/cookie.json
 api/_captured.json
+api/_answerkey.json
 *.png
 
 # 依赖与构建

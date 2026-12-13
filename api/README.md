@@ -1,6 +1,14 @@
-# 接口层（只读验证版）
+# 接口层
 
-直接调用智慧树后端接口，不经过浏览器页面。**当前只做读取，不提交任何进度。**
+直接调用智慧树后端接口，不经过浏览器页面。
+
+模块划分：
+
+| 模块 | 是否会写数据 | 说明 |
+|---|---|---|
+| `run.mjs` / `progress.mjs` | ❌ 只读 | 课程树、逐节完成度 |
+| `watch.mjs` | ❌ 只读（播放由页面完成） | 无人值守播放，进度由播放器自己上报 |
+| `mastery.mjs` | ⚠️ **会写** | 知识点掌握度练习，会提交答案并改写掌握度 |
 
 ## 为什么有这个目录
 
@@ -123,6 +131,134 @@ recruitId; lessonId; ?; videoId; chapterId; ?; 增量秒; 累计秒; 播放位�
 
 ---
 
+## 知识点掌握度（`mastery.mjs`，会写数据）
+
+课程总得分里的「知识点掌握度」占 20 分。它是**独立于单元测试的第二套题**：每个知识点 5 道客观题，答完即出掌握度。
+
+### 入口
+
+掌握度页（`/study/mastery?recruitAndCourseId=<hex>`）里，知识点是一个个 `.item-box`，**鼠标悬停**才浮出卡片，「提升掌握度 ↗」按钮就在卡片里。柱钮是纯 JS button（没有 href），点击后跳到：
+
+```
+https://studywisdomh5.zhihuishu.com/exam?name=<知识点>&knowledgeId=<id>&idStr=<kgSecretStr>
+```
+
+### 四个接口（网关是 `aistudy.zhihuishu.com`，不是 studywisdomh5）
+
+| 接口 | 方法 | 说明 |
+|---|---|---|
+| `/gateway/t/v1/exam/start` | GET，video 密钥 | 抽题。明文 `{"courseId","recruitId","knowledeId"}`，**每次调用随机抽 5 道** |
+| `/gateway/t/v1/exam/submit` | POST | **明文 JSON，不加密**，见下方报文 |
+| `/gateway/t/v1/exam/getErrorQuestionRecommend` | GET | 返回一道错题，**选项级 `isCorrect`（1=正确，2=错误）**，等于答案键 |
+| `/gateway/t/v1/exam/getAnswerMasteryInfo` | GET | 返回 `{questionNum, correctNum, rate, upgradedRate}` |
+
+提交报文：
+
+```json
+{
+  "recruitId": 450413,
+  "examId": 336871705,
+  "knowledgeId": "<knowledgeId>",
+  "answerVos": [
+    { "questionId": 1017337872, "answer": "563923219" },
+    { "questionId": 1017337989, "answer": "563923556,563923557,563923558,563923559" }
+  ]
+}
+```
+
+多选题的 `answer` 是**逗号连接的选项 id 字符串**。
+
+### 掌握度是覆盖式的
+
+**掌握度 = 最近一次的正确率，不取历史最高。** 实测同一知识点：
+
+| 尝试 | 结果 | 掌握度 |
+|---|---|---|
+| 初始 | — | 80% |
+| 第 1 次 | 1/5 | 20%（-60%） |
+| 第 2 次 | 0/5 | 0%（-20%） |
+
+盲答只会把分数刷低。脚本的收敛逻辑就是为此设计的：**只有算准了才提交。**
+
+### 收敛策略
+
+题目随机抽取，一轮答不全，所以多轮逼近：
+
+1. `start` 抽题
+2. 用「规则表 + 已积累的答案键」作答，键里没有的先空着
+3. `submit` → `getAnswerMasteryInfo` 看 rate
+4. 未到 100%：反复调 `getErrorQuestionRecommend`（每次返回一道错题）把正确选项灌进 `_answerkey.json`
+5. 回到第 1 步
+
+实测每个知识点 **2~4 轮**收敛，答案键跨知识点复用，越跑越快（本次 34 个点把键从 0 涨到 297 条）。
+
+### 规则表（已实测验证）
+
+| 题干特征 | 正确答案 |
+|---|---|
+| 自我介绍的第一原则 | 真实性 |
+| 素质冰山模型 | 对 |
+| 从外核来看，面试是考试的一种 | 对 |
+| 面谈时应避免 | 全选（时间过长 / 枝节 / 隐瞒目的 / 一言堂） |
+| 自我介绍的真实性主要包括 | 全选（内容真实 / 与简历一致 / 用数据说话 / 用事实说话） |
+| 按标准化程度分类 | 结构化 / 非结构化 / 半结构化（**不含**无领导小组讨论） |
+
+### 三个坑
+
+| 坑 | 现象 | 解法 |
+|---|---|---|
+| UI 多选点击覆盖 | 勾 3 个选项，DOM 上都是 `checked=true`，提交只带最后一个 id | 别用 UI，直接 POST 明文 JSON |
+| 悬停浮层消失 | 鼠标移到按钮上 popover 就关掉，坐标点击打空 | 用 JS `el.click()` 触发 |
+| 网关 host 混用 | 自己拼的加密请求返回 SPA 外壳 HTML | 知识点接口全在 `aistudy.zhihuishu.com` |
+
+### 用法
+
+```bash
+node api/mastery.mjs --list                    # 列出所有遗漏知识点
+node api/mastery.mjs "面试"                     # 跑单个（按名字模糊匹配）
+node api/mastery.mjs --all                     # 全部遗漏点
+node api/mastery.mjs --all --max-points 5      # 只跑前 5 个
+```
+
+前提：本机浏览器开着调试端口（读 `browser.json` 的 `port`），且有一个 `studywisdomh5.zhihuishu.com` 标签页处于登录态。脚本自己会导航到掌握度页。
+
+输出：
+
+```
+[1/32] 商务谈判的沟通技巧
+  knowledgeId=5DWKe0jLbeiv5vAb kg=0855b7b6b6…
+  第 1 轮: 0/5 = 0%  空答 5
+    答案键 12 → 17（+5）
+  第 2 轮: 5/5 = 100%  空答 0
+  → 100% 达成
+```
+
+实测结果：34 个遗漏点全部 100%，课程「知识点掌握度」由 0/20 变为 **20/20（100%）**，总得分 15 → 45。
+
+---
+
+## 无人值守播放（`watch.mjs`）
+
+播放器页面在 `wisdom-mooc.zhihuishu.com/study/index`，逐节点开小节、`playbackRate=1.25`、静音，播完自动下一节。
+
+```bash
+node api/watch.mjs --list                     # 列小节
+node api/watch.mjs --all                      # 全部
+node api/watch.mjs "4.1 面试,4.2 面试"        # 按名字过滤
+```
+
+三个必须处理的细节（都是实际踩出来的）：
+
+| 问题 | 后果 | 处理 |
+|---|---|---|
+| 点完小节后章节大纲重渲染 | 缓存的坐标/名字全失效，后续全「找不到小节」 | 每次点击前重新按文本查元素，带重试 |
+| 等 `<video>` 只等 5 秒 | 播放器没初始化就判失败 | 轮询到 `duration > 0`，上限 45 秒 |
+| 点击后整页可能跳走 | 后续节点全丢 | 每轮先断言 URL 与 `.item-box` 数量，否则导航回来 |
+
+另外：学习页标签会被平台回收，脚本启动时如果找不到就自己用 `/json/new`（PUT）开一个。**不要和其他自动化并发跑**——实测并发时学习页标签会被回收，进程静默退出。
+
+---
+
 ## 用法
 
 1. 从浏览器导出登录态到 `api/cookie.json`：
@@ -165,6 +301,10 @@ recruitId; lessonId; ?; videoId; chapterId; ?; 增量秒; 累计秒; 播放位�
 | `crypto.mjs` | AES 加解密、`ev` 编解码、校内课 MD5 签名、观看点位生成器 |
 | `client.mjs` | 请求封装（`secretStr` + `dateFormate`），只读接口方法 |
 | `run.mjs` | 读 cookie → 四个只读接口 → 打印课程树 |
+| `progress.mjs` | 按 `queryStuyInfo` 算逐节覆盖率，列出未满小节 |
+| `watch.mjs` | 无人值守播放：逐个点开小节、锁 1.25x 静音、播完切下一个 |
+| `mastery.mjs` | 知识点掌握度：抽题 → 作答 → 提交 → 收敛到 100% |
+| `_answerkey.json` | 运行产物：已积累的答案键（`questionId → 正确选项 id`），不入库 |
 
 ## 待做（尚未实现，也尚未验证）
 

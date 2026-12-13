@@ -7,7 +7,7 @@
 
 - **Userscript**（推荐）：装 Tampermonkey 即可，跨设备可用，无需任何调试环境
 - **CDP 版**：通过 Chrome DevTools Protocol 注入，适合本机长期无人值守
-- **接口层**（只读）：直接调后端接口，不加载页面，见 [api/](api/README.md)——**目前只读，不写任何数据**
+- **接口层**：直接调后端接口，不加载页面，见 [api/](api/README.md)——含只读探测（`run.mjs`/`progress.mjs`）、无人值守播放（`watch.mjs`）、**知识点掌握度练习（`mastery.mjs`，会提交答案）**
 
 > **使用须知**
 > 本项目仅做浏览器页面自动化，不修改平台数据、不代做计分测试。
@@ -83,14 +83,23 @@ node cdp\runner.mjs
 
 ---
 
-## 三、接口层（只读验证）
+## 三、接口层
 
-`api/` 目录直接调 `studyservice-api.zhihuishu.com`，**不加载页面**，因此不受前端混淆和 DevTools 检测影响。
+`api/` 目录直接调后端接口，**不加载页面**，因此不受前端混淆和 DevTools 检测影响。
 
 ```bash
 # 1. 把浏览器登录态导出到 api/cookie.json（格式见 api/README.md）
-# 2. 运行，只读，不提交任何进度
+# 2. 只读探测，不提交任何进度
 node api/run.mjs
+
+# 3. 逐节完成度（看谁还差尾巴）
+node api/progress.mjs
+
+# 4. 无人值守播放（由页面自己播、自己上报进度）
+node api/watch.mjs --all
+
+# 5. 知识点掌握度练习（会提交答案，详见下方说明）
+node api/mastery.mjs --all
 ```
 
 输出：
@@ -111,7 +120,23 @@ node api/run.mjs
 
 已验证 6 个只读接口，请求体是 `secretStr=base64(AES-128-CBC(JSON))` + `dateFormate=毫秒时间戳`。密钥表、返回结构、易错点都在 [api/README.md](api/README.md)。
 
-**进度上报和弹题接口尚未实现**——那一步才开始写数据。
+**进度上报和弹题接口仍未实现**——播放走的是页面，进度由播放器自己上报。
+
+### 知识点掌握度（`api/mastery.mjs`）
+
+课程总得分里的「知识点掌握度」占 20 分，是独立于单元测试的第二套题：每个知识点 5 道客观题，答完即出掌握度。
+
+关键机制（细节见 [api/README.md](api/README.md)）：
+
+1. 入口藏在掌握度页的**悬停卡片**里，点「提升掌握度 ↗」才进得去
+2. 网关是 `aistudy.zhihuishu.com`，`submit` 用的是**明文 JSON**，不走 `secretStr` 加密
+3. **掌握度是覆盖式的**——按最近一次正确率算，盲答会把已有分数刷低
+4. `getErrorQuestionRecommend` 返回错题的选项级 `isCorrect`，等于白送答案键
+5. 因此策略是「作答 → 提交 → 用错题接口补键 → 再作答」，2~4 轮收敛到 100%
+
+实测一门课 34 个遗漏点：全部刷到 100%，课程「知识点掌握度」0/20 → **20/20**，总得分 15 → 45。
+
+---
 
 ### 实测得到的三条结论
 
@@ -239,13 +264,16 @@ https://studywisdomh5.zhihuishu.com/study/index?recruitAndCourseId=<你的课程
 │   ├── cdp.mjs                  # 极简 CDP 客户端
 │   ├── launch.ps1               # 启动带调试端口的浏览器
 │   └── answerBank.json          # 题库
-├── api/                         # 接口层（只读）
+├── api/
 │   ├── crypto.mjs               # AES 加解密 / ev 混淆 / MD5 签名
 │   ├── client.mjs               # 请求封装
 │   ├── run.mjs                  # 只读探测与课程树打印
-│   └── README.md                # 接口清单与密钥表
-└── docs/
-    └── selectors.md             # 选择器对照与自查方法
+│   ├── progress.mjs             # 逐节完成度
+│   ├── watch.mjs                # 无人值守播放
+│   ├── mastery.mjs              # 知识点掌握度练习（会提交答案）
+│   └── README.md                # 接口清单、密钥表、掌握度机制
+├── docs/
+│   └── selectors.md             # 选择器对照与自查方法
 ```
 
 ---

@@ -1,282 +1,359 @@
-# 智慧树 自动连播 / 随堂练习处理
-2026.12.13更新，适用于最新智慧树课程页面
+# 智慧树 一站式助手
 
-一套用于智慧树（Zhihuishu）学习页的浏览器自动化脚本，解决"视频放着放着就停"和"ai弹窗题卡住进度"两类问题。
+一个 Tampermonkey 脚本，解决智慧树学习页的两件苦差事：**看视频** 和 **刷知识点掌握度**。
 
-提供三种形态：
+装一个脚本，两个功能都在里面：
 
-- **Userscript**（推荐）：装 Tampermonkey 即可，跨设备可用，无需任何调试环境
-- **CDP 版**：通过 Chrome DevTools Protocol 注入，适合本机长期无人值守
-- **接口层**：直接调后端接口，不加载页面，见 [api/](api/README.md)——含只读探测（`run.mjs`/`progress.mjs`）、无人值守播放（`watch.mjs`）、**知识点掌握度练习（`mastery.mjs`，会提交答案）**
+| 功能 | 在哪个页面 | 你要做什么 |
+|---|---|---|
+| 自动播完课程视频 | 课程学习页 | 点一下「开始播放」 |
+| 把知识点掌握度刷到 100% | 掌握度页 | 点一下「刷全部遗漏点」 |
 
-> **使用须知**
-> 本项目仅做浏览器页面自动化，不修改平台数据、不代做计分测试。
-> 倍速播放属于客户端行为，部分课程存在校验，**建议 rate 控制在 1.0 ~ 1.5**。
-> 使用后果由使用者自行承担，请遵守所在学校与平台的规定。
+> 2026.12 实测环境：写作与沟通（杭州师范大学）。平台改版会让脚本失效，下面「踩坑」一节写了怎么排查。
 
 ---
 
-## 功能
+## 一、装它
 
-| 功能 | 说明 |
+1. 装 [Tampermonkey](https://www.tampermonkey.net/)（Chrome / Edge 扩展商店都能搜到）
+2. 点扩展图标 → **添加新脚本** → 清空模板
+3. 把 [`userscript/zhs-suite.user.js`](userscript/zhs-suite.user.js) 全文粘进去 → `Ctrl+S`
+4. 打开智慧树课程页，右下角出现一个小面板就算成功
+
+面板可以点标题栏折叠，不挡视线。
+
+---
+
+## 二、刷视频
+
+打开课程学习页：
+
+```
+https://wisdom-mooc.zhihuishu.com/study/index?recruitAndCourseId=<一串十六进制>
+```
+
+右下角面板 → 点 **▶ 开始播放全部小节**。
+
+它会按章节顺序把每个小节点开，1.25 倍速、静音播放，播完自动点下一个，一路到最后一节。中途你可以去干别的，别关这个标签页。
+
+- 想停：点面板上的 **■ 停止**
+- 单节最长等 28 分钟，卡住的会跳过继续下一个，不会整批挂掉
+
+**为什么只给 1.25 倍速？** 平台对播放速度有校验，倍速过高可能不计时长。1.25 是实测最稳的档位，比 1.0 快 25%，又不容易被抓。
+
+---
+
+## 三、刷知识点掌握度
+
+「知识点掌握度」在课程总分里占 20 分，是独立于单元测试的第二套题：每个知识点抽 5 道客观题，答完立刻出正确率。
+
+### 怎么用
+
+1. 打开掌握度页：
+
+   ```
+   https://studywisdomh5.zhihuishu.com/study/mastery?recruitAndCourseId=<同一串十六进制>
+   ```
+
+2. 点面板上的 **▶ 刷全部遗漏点（N）**
+
+然后它会自己干活：挑一个遗漏点 → 鼠标悬停弹出卡片 → 点「提升掌握度 ↗」→ 跳进练习页 → 作答提交 → 拿到 100% 后跳回 → 挑下一个。
+
+33 个点大约 **12 分钟**，你可以完全不管。页面会在掌握度页和练习页之间来回跳几十次，这是正常的。
+
+3. 刷完去成绩分析页确认：
+
+   ```
+   知识点掌握度   20/20 分   当前知识点掌握度 100%
+   ```
+
+### ⚠️ 只在这件事上别手贱
+
+**掌握度是「最近一次」的正确率，不保留历史最好成绩。** 刷到 100% 之后，如果你手动进去答错一道，它会直接掉成 80%、60% 甚至 0%。
+
+所以：脚本跑完之后，**别再点进练习页乱选**。
+
+---
+
+## 四、它凭什么能答对（不是 AI）
+
+脚本里没有模型，也不"理解"题目。它用的是一招很土但很有效的办法：
+
+```
+第 1 轮：不会的题直接空着交上去  →  0/5，全错
+              ↓
+        调平台的「错题推荐」接口
+        这个接口会把每道错题的每个选项是对是错，明明白白告诉你
+              ↓
+第 2 轮：照着抄上去  →  5/5，100%
+```
+
+**准确地说，是平台自己的错题接口把答案送出来了，脚本只是把这个过程自动化了。**
+
+脚本里另有一张很小的关键词规则表（6 条，比如"题干含'冰山'就选'对'"），纯粹是给第一轮兜底、少跑一轮用的。真正把分数推上去的是答案键——实测从 0 条攒到 297 条，越跑越快。
+
+答案键存在浏览器 localStorage 里，换个知识点也能复用，所以第 20 个点往往一轮就过。
+
+---
+
+## 五、它不会做的事
+
+| 不做 | 原因 |
 |---|---|
-| 自动续播 | 视频被暂停、被移出前台时自动恢复播放 |
-| 倍速锁定 | 强制锁定 `playbackRate`，页面自己改回去也会被拉回来 |
-| 静音 | 默认静音，避免多标签互相干扰 |
-| 防挂机 | 每 20 秒派发鼠标移动 / 按键事件 |
-| 自动答题 | 识别 AI 随堂练习，选题 → 提交 → 关闭面板 |
-| 题库优先 | 关键词命中题库则按题库作答，未命中走启发式 |
-| 自动切节 | 本节播完自动跳下一节，**可跨章** |
-| 计分测试保护 | 识别到计分测试弹窗只告警，绝不代答 |
-| 状态角标 | 左下角实时显示进度，点一下即停止 |
+| 不碰单元测试 / 期末考试 | 那些题在 DOM 里做了字体加密，也没有答案接口可抄，脚本化不划算 |
+| 不改课程归属、不改成绩接口 | 只调练习相关的四个接口，其余全是只读 |
+| 不隐藏自动化痕迹 | 只保证行为稳定，不做反检测对抗 |
+
+用不用自己判断，后果自负。学校规定和平台协议自己看。
 
 ---
-
-## 一、Userscript 用法（推荐）
-
-### 安装
-
-1. 安装 [Tampermonkey](https://www.tampermonkey.net/)
-   - 桌面端：Chrome / Edge 扩展商店
-   - 安卓：Kiwi Browser 或 Edge Canary 装 Tampermonkey
-2. 打开 Tampermonkey 面板 → **新建脚本** → 删除模板 → 粘贴 [`userscript/zhihuishu-auto.user.js`](userscript/zhihuishu-auto.user.js) 全文 → `Ctrl+S`
-3. 打开任意学习页，例如：
-   ```
-   https://studywisdomh5.zhihuishu.com/study/index?recruitAndCourseId=xxxxx
-   ```
-4. 左下角出现角标即生效：
-
-   ```
-   08:31/11:34 1.25x ▶ 答3 | next:4.3 团队沟通
-   ```
-
-### 停止
-
-- 点左下角角标
-- 或控制台执行 `window.__zhs.stop()`
-
-### 换成 CDP / 控制台临时运行
-
-不想装油猴时，可在 DevTools 的 **Sources → Snippets** 里新建片段粘贴同一份代码直接运行（注意：这种方式刷新页面后需重新运行）。
-
 ---
 
-## 二、CDP 版用法（本机长期无人值守）（可直接把链接喂给agent操作）
+# 技术部分
 
-依赖一个带调试端口的 Chromium 实例。
+下面是想改脚本或者排查问题才需要看的内容。
 
-```powershell
-# 1. 启动带调试端口的浏览器
-.\cdp\launch.ps1 -Port 9222 -Profile "$env:TEMP\zhs-profile"
+## 6. 为什么是油猴，而不是命令行脚本
 
-# 2. 手动登录一次智慧树，进入学习页
+最早这套东西是 Node 脚本（`api/` 目录还留着），靠 CDP 连浏览器操作。能用，但每个用的人都要：
 
-# 3. 启动调度器（会自动读取托管浏览器的端口）
-node cdp\runner.mjs
-```
+1. 开调试端口启动浏览器
+2. 处理登录态、cookie 导出
+3. 装 Node，配路径
 
-- `cdp/guard.js` —— 注入到页面内的守护逻辑（播放 / 答题 / 切节）
-- `cdp/runner.mjs` —— 外部调度器，用真实鼠标事件兜底（可选）
-- `cdp/cdp.mjs` —— 极简 CDP 客户端（无第三方依赖）
+油猴把这些全省了——浏览器里本来就是登录状态，DOM 直接可读可点，改一行代码就能调。
 
-> `guard.js` 已自包含全部逻辑，页面内即可独立运行；`runner.mjs` 仅在需要真实鼠标事件时启用。
+代价是**跨域**：智慧树的三个产品在不同域名下。
 
----
+| 域名 | 装了什么 |
+|---|---|
+| `wisdom-mooc.zhihuishu.com` | 课程学习页（播放器） |
+| `studywisdomh5.zhihuishu.com` | 掌握度页、练习页 |
+| `aistudy.zhihuishu.com` | 练习接口的网关 |
 
-## 三、接口层
-
-`api/` 目录直接调后端接口，**不加载页面**，因此不受前端混淆和 DevTools 检测影响。
-
-```bash
-# 1. 把浏览器登录态导出到 api/cookie.json（格式见 api/README.md）
-# 2. 只读探测，不提交任何进度
-node api/run.mjs
-
-# 3. 逐节完成度（看谁还差尾巴）
-node api/progress.mjs
-
-# 4. 无人值守播放（由页面自己播、自己上报进度）
-node api/watch.mjs --all
-
-# 5. 知识点掌握度练习（会提交答案，详见下方说明）
-node api/mastery.mjs --all
-```
-
-输出：
-
-```
-=== 只读探测 ===
-[lastVideoId] HTTP 200  code=0 请求成功
-[queryCourse] HTTP 200  code=0 请求成功
-[videolist]   HTTP 200  code=0 请求成功
-[readBefore]  HTTP 200  code=0 请求成功
-
-=== 课程结构（7 章）===
-绪言
-    写作与沟通的意义    videoId=54843191  lessonId=1001430326  6min
-...
-总计 31 个视频节点，已完成 0 个，剩余 31 个
-```
-
-已验证 6 个只读接口，请求体是 `secretStr=base64(AES-128-CBC(JSON))` + `dateFormate=毫秒时间戳`。密钥表、返回结构、易错点都在 [api/README.md](api/README.md)。
-
-**进度上报和弹题接口仍未实现**——播放走的是页面，进度由播放器自己上报。
-
-### 知识点掌握度（`api/mastery.mjs`）
-
-课程总得分里的「知识点掌握度」占 20 分，是独立于单元测试的第二套题：每个知识点 5 道客观题，答完即出掌握度。
-
-关键机制（细节见 [api/README.md](api/README.md)）：
-
-1. 入口藏在掌握度页的**悬停卡片**里，点「提升掌握度 ↗」才进得去
-2. 网关是 `aistudy.zhihuishu.com`，`submit` 用的是**明文 JSON**，不走 `secretStr` 加密
-3. **掌握度是覆盖式的**——按最近一次正确率算，盲答会把已有分数刷低
-4. `getErrorQuestionRecommend` 返回错题的选项级 `isCorrect`，等于白送答案键
-5. 因此策略是「作答 → 提交 → 用错题接口补键 → 再作答」，2~4 轮收敛到 100%
-
-实测一门课 34 个遗漏点：全部刷到 100%，课程「知识点掌握度」0/20 → **20/20**，总得分 15 → 45。
-
----
-
-### 实测得到的三条结论
-
-翻了下接口返回和真实上报报文，有几件事和直觉相反，都写进 [api/README.md](api/README.md) 了：
-
-1. **`videolist` 的完成标记不能用**——`isStudiedLesson` 恒为 0（哪怕已看 101%），`learningLessonStatus` / `isPass` 恒为 1。真进度只看 `queryStuyInfo` 的 `studyTotalTime`。
-2. **上报是事件驱动的**——连续播放 61 秒，上报请求数为 0；只有暂停、切节、播完才发 `saveDatabaseIntervalTimeV2`。所以**切节前必须先暂停**，否则尾部进度会丢（实测丢 1~3 秒的视频全卡在 99.5%）。
-3. **播完后再进无法补时长**——播放器直接停在结尾，不产生新记录，必须回退十几秒重播。
-
-> 接口层与上面两套的区别：油猴/CDP 是**真的在播放**，接口层是**直接和服务器对话**。后者更快，但性质不同，是否使用请自行判断。
-
----
-
-## 配置
-
-脚本顶部 `CFG`：
+所以脚本 `@match` 了两个域名，按路径分派：
 
 ```js
-const CFG = {
-  rate: 1.25,        // 倍速，建议 1.0 ~ 1.5
-  mute: true,        // 静音播放
-  idleMs: 20000,     // 模拟鼠标活动间隔
-  tickMs: 2000,      // 主循环间隔
-  maxSubmit: 3,      // 同一题最多提交次数（防死循环）
-  quizWaitMs: 8000,  // 弹窗后等待渲染稳定的时间
+if (isStudyPage())      bootStudy();     // 播放模块
+else if (isExamPage())  bootExam();      // 练习页：跑一轮收敛
+else if (isMasteryPage()) bootMastery(); // 掌握度页：收集 + 排队
+```
+
+## 7. 模块 V：自动播放
+
+逻辑很短：点小节 → 等播放器就绪 → 锁倍速 → 轮询到结尾 → 下一个。
+
+```js
+const video = await waitFor(() => {
+  const v = document.querySelector('video');
+  return v && isFinite(v.duration) && v.duration > 0 ? v : null;
+}, 45000);
+```
+
+三个必须处理的点：
+
+| 问题 | 现象 | 处理 |
+|---|---|---|
+| 点完小节后大纲会重渲染 | 缓存的元素引用全失效，后续全部"找不到小节" | **每次点击前重新按文本查元素**，不缓存 |
+| 播放器初始化慢 | 只等 5 秒会误判失败 | 轮询 `duration > 0`，上限 45 秒 |
+| 倍速被页面改回去 | 锁不住 | 每次轮询都重新赋值 `playbackRate` |
+
+## 8. 模块 M：掌握度刷分
+
+这是全脚本最绕的部分，因为它要**跨页面**完成：掌握度页上点一个点 → 跳到练习页 → 答完 → 跳回来 → 点下一个。
+
+用 `sessionStorage` 存一个队列，两个页面接力：
+
+```
+掌握度页                          练习页
+─────────                        ─────────
+gray 元素 = 遗漏点
+  ↓
+队列写进 sessionStorage
+  ↓
+悬停 → 点「提升掌握度」  ──跳转──▶  读 URL 的 knowledgeId / idStr
+                                      ↓
+                                   抽题 → 作答 → 提交
+                                      ↓
+                                   读正确率，没到 100% 就补答案键再来
+                                      ↓
+                 ◀──跳回──────────  100% 了，回到掌握度页
+  ↓
+队列还有 → 取下一个 → 重复
+```
+
+几个容易翻车的细节：
+
+| 坑 | 现象 | 解法 |
+|---|---|---|
+| 悬停浮层消失 | 鼠标移到按钮上 popover 就关掉，点了个空 | 用 JS `el.click()`，不要模拟真实鼠标轨迹 |
+| 浮层异步渲染 | 悬停后立刻查按钮查不到 | 200ms 轮询，最多 25 次 |
+| 队列没落盘 | 一导航就丢，回来又从第一个点开始 | 每次取队首后立刻写回 sessionStorage |
+| `courseId` 拿不到 | `start` 接口参数缺失直接失败 | **嗅探页面自己的请求**（见下） |
+
+### courseId / recruitId 怎么来
+
+这两个值是接口必填，但页面上不直接暴露。试过反查接口，全部失败：
+
+| 尝试 | 结果 |
+|---|---|
+| `queryCourse`（相对路径） | 返回 SPA 的 HTML 外壳 |
+| `studyservice-api` 网关 | `{"code":-1,"message":"系统发生了不可预期的错误了"}` |
+| `aistudy` 网关 | 404 |
+
+最后用最土的办法解决：**在 `document-start` 挂 fetch / XHR 钩子，扫页面自己发的请求**。页面加载时会调 `get-base-config?courseId=...&recruitId=...`，参数就在 URL 上。
+
+```js
+window.fetch = function (...a) {
+  sniff(typeof a[0] === 'string' ? a[0] : a[0].url);
+  return of.apply(this, a);
 };
 ```
 
----
+拿到后存 localStorage，之后直接读缓存。`@run-at` 必须是 `document-start`，否则钩子装上时请求已经发完了——这个坑我踩过一次。
 
-## 题库
+## 9. 四个接口
 
-命中题库优先于启发式作答。`q` 为题干中的一段文字（**包含即命中**，多条命中取最长的关键词，避免短词误伤）：
+网关：`https://aistudy.zhihuishu.com/gateway/t/v1/exam/`
 
-```js
-const BANK = [
-  { q: '申论作文标题特点',       a: 'ACD' },
-  { q: '求职信属于职业文书',     a: ['A'] },
-];
+| 接口 | 方法 | 作用 |
+|---|---|---|
+| `start` | GET | 抽 5 道题。**每次调用都重新随机抽**，同一知识点题池可能不同 |
+| `submit` | POST | 交卷。**明文 JSON，不加密** |
+| `getErrorQuestionRecommend` | GET | 返回一道错题，带选项级 `isCorrect`（1 对 / 2 错） |
+| `getAnswerMasteryInfo` | GET | 返回 `{correctNum, questionNum, rate}` |
+
+`start` 的请求体有个拼写错误是官方的，别改：
+
+```json
+{ "courseId": 1000084483, "recruitId": 450413, "knowledeId": "<knowledgeId>" }
 ```
 
-`a` 支持 `"ACD"` 字符串或 `["A","C","D"]` 数组。
+`submit` 的报文：
 
-### 未命中时的启发式规则
+```json
+{
+  "recruitId": 450413,
+  "examId": 336871705,
+  "knowledgeId": "ya53zM7R8oUw8gAV",
+  "answerVos": [
+    { "questionId": 1017337872, "answer": "563923219" },
+    { "questionId": 1017337989, "answer": "563923556,563923558" }
+  ]
+}
+```
 
-| 题型 | 规则 |
+多选题的 `answer` 是**逗号连接的选项 id 字符串**，不是数组。
+
+### 加密
+
+`start` / `getErrorQuestionRecommend` / `getAnswerMasteryInfo` 走 `secretStr`：
+
+```
+secretStr = base64(AES-128-CBC(JSON, key, iv))
+iv  = 1g3qqdh4jvbskb9x
+key = azp53h0kft7qi78q     ← 视频那套密钥，知识点接口也用它
+```
+
+浏览器里用 WebCrypto 实现，不需要任何第三方库：
+
+```js
+const key = await crypto.subtle.importKey('raw', enc.encode(AES_KEY), 'AES-CBC', false, ['encrypt']);
+const buf = await crypto.subtle.encrypt({ name: 'AES-CBC', iv: enc.encode(AES_IV) }, key, enc.encode(JSON.stringify(obj)));
+btoa(String.fromCharCode(...new Uint8Array(buf)));
+```
+
+注意 AES-CBC 的 PKCS7 填充 WebCrypto 会自动加，手写 Node 版时才需要自己补。
+
+## 10. 收敛算法
+
+```js
+for (cycle = 1..8) {
+  抽题
+  每题：查 localStorage 答案键 → 查不到就查规则表 → 还是没有就空着
+  提交
+  读掌握度：100% 就结束
+  没到 100%：反复调错题接口，把捞到的正确答案写进答案键
+}
+```
+
+实测分布：
+
+| 情况 | 轮数 |
 |---|---|
-| 多选题 | 全选不含否定词的选项 |
-| 单选题 / 判断题 | 取第一个不含否定词的选项 |
+| 答案键已覆盖 | 1 轮 |
+| 新知识点 | 2~3 轮 |
+| 题池大 / 多选多 | 最多 8 轮（「沟通的要素」「倾听的定义」跑满过） |
 
-否定词表：`不是 / 不属于 / 不正确 / 错误 / 除外 / 不包括 / 不符合`
+上限 8 轮是防死循环的保护，不是算法需要。
 
-> 判断题两个选项是「正确 / 错误」，都不含否定词，因此**一律选「正确」**。随堂练习不计成绩，不影响进度；需要准确请补题库。
+## 11. 踩过的坑
 
----
+| 坑 | 现象 | 结论 |
+|---|---|---|
+| UI  clicking 多选会覆盖 | 勾 3 个选项，DOM 上都是 `checked`，提交只带最后一个 | 别用 UI，直接 POST |
+| 掌握度是覆盖式的 | 反复盲答把 80% 打回 0% | 只有算准了才提交 |
+| 网关 host 混用 | 自己拼的加密请求返回 SPA 外壳 | 知识点接口全在 `aistudy` |
+| `@run-at` 太晚 | 钩子装上时页面请求已发完，抓不到 id | 必须 `document-start` |
+| 并发跑两个自动化 | 学习页标签会被平台回收，进程静默死掉 | 一次只跑一个 |
+| 学习页标签莫名消失 | 脚本报"找不到页面" | 从"我的学堂"进课程会有客户端会话换取，失败就白屏；直接粘学习页地址 |
 
-## 版本适配
+## 12. 命令行版（`api/`）
 
-站点改版会导致选择器失效。装完先在控制台自检：
+`api/` 里是同一套逻辑的 Node 实现，靠 CDP 连浏览器。留着的原因：
 
-```js
-['.child-info.current', '.child-main', '.ai-test-question-wrapper',
- '.submit-btn .submits', '.close-box svg']
-  .map(s => [s, !!document.querySelector(s)]);
-```
+- **批量跑更方便**：`node api/mastery.mjs --all` 一条命令跑几十个点
+- **能查进度**：`api/progress.mjs` 按接口算每节覆盖率，油猴读不到这些只读接口的加密密钥
 
-全部为 `true` 才算适配。详见 [docs/selectors.md](docs/selectors.md)。
+| 文件 | 作用 |
+|---|---|
+| `api/mastery.mjs` | 掌握度刷分（与油猴同一套收敛逻辑） |
+| `api/watch.mjs` | 无人值守播放 |
+| `api/progress.mjs` | 逐节覆盖率 |
+| `api/run.mjs` | 只读探测、打印课程树 |
+| `api/README.md` | 接口清单、密钥表、实测数据 |
 
----
+前提：浏览器开调试端口 + 已登录。详见 [api/README.md](api/README.md)。
 
-## 常见问题
-
-**角标不出现**
-地址是否匹配 `studywisdomh5.zhihuishu.com`；油猴里确认脚本已启用、`@match` 命中。
-
-**只选题不提交**
-`.submit-btn .submits` 选择器失效。真正接收点击的是**内层 span**，不是 `.submit-btn` 本身。
-
-**答完面板不消失**
-`.close-box svg` 失效。真正接收点击的是里面的 **SVG 图标**，不是 `.close-box`。
-
-**切节跳到官网首页**
-误点了 `.child-info`。必须点 `.child-main`。
-
-**一直卡在「⚠️需人工」**
-同一题提交 3 次仍未通过，已被限流保护。手动作答后会自动恢复。
-
-**画中画 / 小窗不生效**
-脚本只处理顶层文档；视频被移入 PiP 或跨域 iframe 时探测不到。
-
-**从「我的学堂」点课程进去是白屏**
-这是平台自己的跳转链问题，不是脚本问题：首页卡片的跳转要经过一次客户端会话换取，那一步失败就会落到 `studyvideoh5`（旧版播放器）的白页上。**绕开办法是直接粘学习页地址**：
-
-```
-https://studywisdomh5.zhihuishu.com/study/index?recruitAndCourseId=<你的课程id>
-```
-
-课程 id 可以从首页课程卡片的链接里找，参数名是 `recruitAndCourseId`。
-
-**打开学习页就是白屏 / 页面突然卡死**
-旧版播放页（`studyvideoh5`）对前端做了混淆，**检测到 DevTools 打开就停止响应**。别按 F12，也别开设备模拟。新版 `studywisdomh5` 没有这层检测。
-
-**装了脚本但角标不出现，地址还停在 `studyvideoh5`**
-`@match` 只覆盖 `studywisdomh5`。两个域名的 DOM 完全不同（旧版没有 `.child` / `.ai-test-question-wrapper` 这些节点），**加上 `@match` 也不会生效**，必须换到新版学习页。
-
-**接口层报 `Request Header Or Cookie Too Large`**
-把浏览器所有 cookie 都塞进 header 了。只保留会发往 `studyservice-api.zhihuishu.com` 的那几条（`CASLOGC`、`CASTGC`、`jt-cas` 等），约 1KB 即可。
-
-**接口层报 `参数解码发生错误`**
-`queryCourse` / `videolist` 收的是 `recruitAndCourseId`（十六进制串），不是 `recruitId`。传错就是这个报错，别误判成登录失效。
-
----
-
-## 目录结构
+## 13. 目录结构
 
 ```
 .
 ├── README.md
 ├── LICENSE
 ├── userscript/
-│   └── zhihuishu-auto.user.js   # 主脚本（油猴可直接装）
-├── cdp/
-│   ├── guard.js                 # 注入页面的守护逻辑
-│   ├── runner.mjs               # 外部调度器（可选）
-│   ├── cdp.mjs                  # 极简 CDP 客户端
-│   ├── launch.ps1               # 启动带调试端口的浏览器
-│   └── answerBank.json          # 题库
-├── api/
-│   ├── crypto.mjs               # AES 加解密 / ev 混淆 / MD5 签名
+│   ├── zhs-suite.user.js        # 主脚本（播放 + 掌握度）
+│   └── legacy/
+│       └── zhihuishu-auto.user.js   # 旧版页面的脚本，已不再维护
+├── api/                         # 命令行版
+│   ├── crypto.mjs               # AES / ev 混淆 / MD5 签名
 │   ├── client.mjs               # 请求封装
-│   ├── run.mjs                  # 只读探测与课程树打印
-│   ├── progress.mjs             # 逐节完成度
-│   ├── watch.mjs                # 无人值守播放
-│   ├── mastery.mjs              # 知识点掌握度练习（会提交答案）
-│   └── README.md                # 接口清单、密钥表、掌握度机制
-├── docs/
-│   └── selectors.md             # 选择器对照与自查方法
+│   ├── run.mjs
+│   ├── progress.mjs
+│   ├── watch.mjs
+│   ├── mastery.mjs
+│   └── README.md
+├── cdp/                         # 更早期的 CDP 注入方案
+└── docs/
+    └── selectors.md             # 选择器对照
 ```
 
----
+## 14. 改坏了怎么办
+
+| 现象 | 检查 |
+|---|---|
+| 面板不出现 | 地址是否匹配 `@match`；油猴里脚本是否启用 |
+| 点了没反应 | F12 看控制台有没有 `[ZHS]` 报错 |
+| 「拿不到 courseId」 | 先手动打开一次学习页或成绩分析页，让钩子抓到 id |
+| 「拿不到 knowledgeId，跳过」 | 悬停浮层没弹出来，页面可能改版了，看 `docs/selectors.md` |
+| 一直 0% | 错题接口可能被限流，等几分钟再跑 |
+
+自检一行：
+
+```js
+[...document.querySelectorAll('.item-box')].length   // 学习页应 > 0
+[...document.querySelectorAll('.item-box.gray')].length  // 掌握度页 = 遗漏点数
+```
 
 ## License
 

@@ -1,23 +1,24 @@
 // ==UserScript==
 // @name         智慧树 助手（自动播放 + 知识点掌握度）
 // @namespace    https://github.com/qlleee/zhihuishu--autoplay-
-// @version      2.0.0
+// @version      2.1.0
 // @description  自动连播课程视频；自动把知识点掌握度刷到 100%
 // @author       qlleee
 // @match        https://wisdom-mooc.zhihuishu.com/study/*
 // @match        https://studywisdomh5.zhihuishu.com/*
 // @match        https://studyvideoh5.zhihuishu.com/*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      aistudy.zhihuishu.com
 // ==/UserScript==
 
 /*
- * 低痕迹原则（2.0）：
+ * 低痕迹原则（2.x）：
  *   1. 不替换 Function / eval        —— toString 检测的经典靶子
  *   2. 不挂 fetch / XHR 钩子         —— 改用 performance 资源条目只读嗅探
  *   3. 不往 window 上挂任何东西      —— 全走闭包
  *   4. 面板放在 closed shadow root   —— 页面侧读不到 shadowRoot
- *   5. document-idle 而非 start      —— 不抢在页面脚本前面动全局
+ *   5. 带 @grant 走沙箱注入          —— @grant none 是内联 script，会被站点 CSP 拦掉
  */
 (function () {
   'use strict';
@@ -100,21 +101,48 @@
     return btoa(String.fromCharCode(...new Uint8Array(buf)));
   }
 
+  // ---------- 请求层 ----------
+  // 沙箱注入时用 GM_xmlhttpRequest（不受站点 CSP / CORS 约束）；
+  // 没有 GM（比如被手动粘进控制台）就退回 fetch。
+  function request(opts) {
+    if (typeof GM_xmlhttpRequest === 'function') {
+      return new Promise((resolve, reject) => {
+        GM_xmlhttpRequest({
+          method: opts.method || 'GET',
+          url: opts.url,
+          headers: opts.headers,
+          data: opts.data,
+          withCredentials: true,
+          timeout: 20000,
+          onload: (r) => resolve(r.responseText),
+          onerror: () => reject(new Error('GM 请求失败')),
+          ontimeout: () => reject(new Error('GM 请求超时')),
+        });
+      });
+    }
+    return fetch(opts.url, {
+      method: opts.method || 'GET',
+      headers: opts.headers,
+      body: opts.data,
+      credentials: 'include',
+    }).then((r) => r.text());
+  }
+
   async function apiGet(path, payload) {
     const url = API + path + '?secretStr=' + encodeURIComponent(await encrypt(payload)) + '&dateFormate=' + Date.now();
-    const r = await fetch(url, { credentials: 'include' });
-    const t = await r.text();
-    try { return JSON.parse(t); } catch { return { code: -1, message: 'non-json' }; }
+    try { return JSON.parse(await request({ url })); } catch { return { code: -1, message: '请求或解析失败' }; }
   }
 
   async function apiPost(path, body) {
-    const r = await fetch(API + path, {
-      method: 'POST', credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const t = await r.text();
-    try { return JSON.parse(t); } catch { return { code: -1, message: 'non-json' }; }
+    try {
+      const t = await request({
+        method: 'POST',
+        url: API + path,
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify(body),
+      });
+      return JSON.parse(t);
+    } catch { return { code: -1, message: '请求或解析失败' }; }
   }
 
   // ---------- 只读嗅探 courseId / recruitId ----------

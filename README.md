@@ -186,10 +186,20 @@ return (changed || v.currentTime > 3) ? v : null;
 | 层 | 触发条件 | 表现 | 应对 |
 |---|---|---|---|
 | `debugger` 死循环 | **只有真挂了调试器**（F12 / CDP）才生效 | 页面卡在断点，或强制回首页 | 别开 F12 |
+| CSP 拦截内联脚本 | `@grant none` 时油猴用内联 `<script>` 注入 | 页面异常、脚本根本不执行 | 加任意 `@grant` 改走沙箱注入 |
 | 全局指纹检测 | 脚本改了 `Function` / `eval` / `XMLHttpRequest.prototype` / `fetch` | 页面行为异常、跳首页 | 一个都别碰 |
 | 行为风控 | 高频操作、异常轨迹 | 弹滑块、点击被重定向首页 | 放慢节奏、别并发 |
 
 第一层最容易被误判成"检测到脚本了"。实际上 `debugger` 语句在没有调试器时就是空操作，**它抓的是 DevTools，不是油猴**。早期用 CDP 驱动全部失败，就是这个原因。
+
+第二层是真正的"脚本被阻止执行"：站点 CSP 不允许内联脚本，而 `@grant none` 的油猴正是往页面里塞一个内联 `<script>`。控制台会看到 `Refused to execute inline script because it violates the following Content Security Policy directive`。**跟脚本写了什么无关**，加一个 `@grant` 就能解决：
+
+```js
+// @grant        GM_xmlhttpRequest
+// @connect      aistudy.zhihuishu.com
+```
+
+带 `@grant` 后油猴改用沙箱（content script）注入，不受页面 CSP 约束；跨域请求也走 `GM_xmlhttpRequest`，绕开 CORS。脚本里做了兜底：有 `GM_xmlhttpRequest` 就用它，没有就退回 `fetch`。
 
 **真正会被抓的是第二层。** 1.x 版本为了"反反调试"，替换过 `window.Function` 和 `window.eval`——这恰恰是最典型的自动化指纹，`Function.toString()` 立刻就不是 `[native code]`。同理还有：
 
@@ -400,6 +410,7 @@ for (cycle = 1..8) {
 | 现象 | 检查 |
 |---|---|
 | 面板不出现 | 地址是否匹配 `@match`；油猴里脚本是否启用 |
+| 控制台报 `Refused to execute inline script` | `@grant` 缺失导致被 CSP 拦，确认头部有 `@grant GM_xmlhttpRequest` |
 | 面板显示「没识别到小节列表」 | 页面结构又改了，对照上面三套布局表加一条 |
 | 点了没反应 | **先确认 F12 没开**，再看控制台有没有 `[ZHS]` 报错 |
 | 点小节被弹回首页 | 账号进了行为风控，等十几分钟到几小时，或完成滑块验证 |

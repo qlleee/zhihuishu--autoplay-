@@ -259,7 +259,7 @@ node api/watch.mjs "4.1 面试,4.2 面试"        # 按名字过滤
 
 ---
 
-## 用法
+## 用法（只读探测：`run.mjs` / `progress.mjs`）
 
 1. 从浏览器导出登录态到 `api/cookie.json`：
 

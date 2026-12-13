@@ -1,0 +1,27 @@
+# 运行产物，不入库
+run.log
+runner.out
+runner.err
+*.log
+
+# 本地浏览器配置 / 登录态
+.edge-auto/
+.edge-auto2/
+zhs-profile/
+*.png
+
+# 依赖与构建
+node_modules/
+dist/
+*.zip
+
+# 本地环境与编辑器
+.env
+.env.*
+.vscode/
+.idea/
+
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini

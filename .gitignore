@@ -8,6 +8,8 @@ runner.err
 .edge-auto/
 .edge-auto2/
 zhs-profile/
+api/cookie.json
+api/_captured.json
 *.png
 
 # 依赖与构建

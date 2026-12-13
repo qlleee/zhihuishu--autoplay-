@@ -6,6 +6,7 @@
 // @author       qlleee
 // @match        https://wisdom-mooc.zhihuishu.com/study/*
 // @match        https://studywisdomh5.zhihuishu.com/*
+// @match        https://studyvideoh5.zhihuishu.com/*
 // @run-at       document-start
 // @grant        none
 // ==/UserScript==
@@ -20,6 +21,22 @@
   if (window.__ZHS_LOADED__) return;
   window.__ZHS_LOADED__ = true;
 
+  // ---------- 反调试 ----------
+  // 站方会在动态构造的代码里塞 `debugger`，检测到调试器就卡死或强制回首页。
+  // 把动态代码里的 debugger 去掉；静态 bundle 里的那份没法改，
+  // 但它只在「真的挂了调试器」时才起作用——所以最有效的防护是别开 F12。
+  (function stripDebugger() {
+    try {
+      const Native = Function;
+      const clean = (s) => (typeof s === 'string' ? s.replace(/\bdebugger\b/g, ';') : s);
+      const Patched = function (...args) { return Native.apply(this, args.map(clean)); };
+      Patched.prototype = Native.prototype;
+      window.Function = Patched;
+      const nativeEval = window.eval;
+      window.eval = function (code) { return nativeEval.call(window, clean(code)); };
+    } catch (e) { /* 失败就算了，不影响主流程 */ }
+  })();
+
   // ---------- 常量 ----------
   const API = 'https://aistudy.zhihuishu.com/gateway/t/v1/exam/';
   const AES_KEY = 'azp53h0kft7qi78q';       // video 密钥
@@ -28,6 +45,7 @@
   const MAX_CYCLES = 8;                     // 单个知识点最多几轮
   const REC_PER_CYCLE = 30;                 // 每轮拉几次错题接口
   const POLL_MS = 15000;
+  const GAP_MS = 20000;                     // 小节之间的留白（+0~10s 随机）
   const K_KEY = 'zhs_key_store';            // localStorage：答案键
   const S_QUEUE = 'zhs_queue';              // sessionStorage：待刷队列
   const S_RAC = 'zhs_rac';                  // sessionStorage：recruitAndCourseId
@@ -279,7 +297,7 @@
   }
 
   // ============================================================
-  // 模块 V：自动播放
+  // 模块 V：自动播放（自动识别三套布局）
   // ============================================================
   async function waitFor(cond, ms = 30000, step = 500) {
     const t0 = Date.now();
@@ -292,14 +310,25 @@
     return false;
   }
 
-  const sections = () =>
-    [...document.querySelectorAll('.item-box')]
-      .map((b) => (b.querySelector('.item-box-name')?.textContent || b.innerText || '').replace(/\s+/g, ' ').trim())
-      .filter(Boolean);
+  const rowText = (b) => (b.innerText || '').replace(/\s+/g, ' ').trim();
+
+  // 三套页面结构，按优先级探测
+  const LAYOUTS = [
+    { key: 'mooc',   desc: '新版（wisdom-mooc）', sel: '.item-box' },
+    { key: 'h5',     desc: '旧版（studywisdomh5）', sel: '.child-main' },
+    { key: 'legacy', desc: '旧版（studyvideoh5）', sel: '.clearfix.video' },
+  ];
+  const detectLayout = () => LAYOUTS.find((l) => document.querySelectorAll(l.sel).length > 0) || null;
+  const rows = (l) => [...document.querySelectorAll(l.sel)];
+  const sections = () => { const l = detectLayout(); return l ? rows(l).map(rowText).filter(Boolean) : []; };
 
   function clickSection(name) {
-    const box = [...document.querySelectorAll('.item-box')]
-      .find((b) => (b.querySelector('.item-box-name')?.textContent || b.innerText || '').replace(/\s+/g, ' ').trim() === name);
+    const l = detectLayout();
+    if (!l) return false;
+    // 名字是模糊前缀匹配：旧版行文本里带时长，名字只是其中一段
+    const box = rows(l).find((b) => rowText(b) === name)
+      || rows(l).find((b) => rowText(b).startsWith(name))
+      || rows(l).find((b) => rowText(b).indexOf(name) >= 0);
     if (!box) return false;
     box.scrollIntoView({ block: 'center' });
     box.click();
@@ -307,12 +336,21 @@
   }
 
   async function playOne(name) {
-    if (!clickSection(name)) { log(`找不到小节：${name}`); return false; }
+    const before = (() => {
+      const v = document.querySelector('video');
+      return v ? { src: v.currentSrc, dur: Math.round(v.duration || 0) } : { src: '', dur: 0 };
+    })();
+
+    if (!clickSection(name)) { log('找不到小节：' + name); return false; }
+
+    // 旧版播放器会换视频源 / 换 video 元素，用「时长变了或开始走了」判定切换成功
     const video = await waitFor(() => {
       const v = document.querySelector('video');
-      return v && isFinite(v.duration) && v.duration > 0 ? v : null;
+      if (!v || !isFinite(v.duration) || v.duration <= 0) return null;
+      const changed = v.currentSrc !== before.src || Math.round(v.duration) !== before.dur;
+      return (changed || v.currentTime > 3) ? v : null;
     }, 45000);
-    if (!video) { log(`video 未就绪：${name}`); return false; }
+    if (!video) { log('播放器没有切换：' + name); return false; }
 
     const t0 = Date.now();
     while (!S.stopped) {
@@ -322,10 +360,10 @@
       if (v.playbackRate !== RATE) v.playbackRate = RATE;
       if (v.paused) { try { await v.play(); } catch {} }
       if (v.ended || v.currentTime >= v.duration - 3) {
-        log(`完成：${name}（${Math.round(v.currentTime)}/${Math.round(v.duration)}s）`);
+        log('完成：' + name + '（' + Math.round(v.currentTime) + '/' + Math.round(v.duration) + 's）');
         return true;
       }
-      if (Date.now() - t0 > 28 * 60 * 1000) { log(`超时：${name}`); return false; }
+      if (Date.now() - t0 > 28 * 60 * 1000) { log('超时：' + name); return false; }
       await sleep(POLL_MS);
     }
     return false;
@@ -340,7 +378,8 @@
       if (S.stopped) break;
       log(`[${i + 1}/${list.length}] ${name}`);
       if (await playOne(name)) ok++;
-      await sleep(1500);
+      // 节间留白：切太快容易被反爬盯上
+      if (i < list.length - 1) await sleep(GAP_MS + Math.random() * 10000);
     }
     log(`结束：${ok}/${list.length} 完成`);
     S.running = false;
@@ -349,7 +388,10 @@
   // ============================================================
   // 路由
   // ============================================================
-  const isStudyPage = () => /wisdom-mooc\.zhihuishu\.com$/.test(location.hostname) && /\/study\//.test(location.pathname);
+  // 三套播放页都算学习页
+  const STUDY_HOSTS = /^(wisdom-mooc|studywisdomh5|studyvideoh5)\.zhihuishu\.com$/;
+  const isStudyPage = () => STUDY_HOSTS.test(location.hostname)
+    && (/\/study\/index/.test(location.pathname) || /\/stuStudy/.test(location.pathname));
   const isMasteryPage = () => /\/study\/mastery/.test(location.pathname);
   const isExamPage = () => /^\/exam/.test(location.pathname);
 
@@ -365,7 +407,8 @@
       },
       { label: '■ 停止', cls: 'stop', onClick: () => { S.stopped = true; log('已停止'); } },
     ]);
-    log(`检测到 ${sections().length} 个小节`);
+    const lay = detectLayout();
+    log(lay ? `布局：${lay.desc}，${sections().length} 个小节` : '没识别到小节列表');
   }
 
   function bootMastery() {

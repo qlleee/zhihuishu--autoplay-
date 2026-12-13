@@ -38,6 +38,17 @@ https://wisdom-mooc.zhihuishu.com/study/index?recruitAndCourseId=<一串十六�
 
 - 想停：点面板上的 **■ 停止**
 - 单节最长等 28 分钟，卡住的会跳过继续下一个，不会整批挂掉
+- 节与节之间留 20~30 秒空白，别问为什么，问就是别把风控惹毛
+
+**不同课程用的页面不一样，脚本会自动认。** 同一门课可能落在这三个域名上：
+
+| 页面 | 典型课程 | 列表结构 |
+|---|---|---|
+| `wisdom-mooc.zhihuishu.com/study/index` | 写作与沟通 | `.item-box` |
+| `studywisdomh5.zhihuishu.com/study/index` | 劳动教育 | `.child-main` |
+| `studyvideoh5.zhihuishu.com/stuStudy` | 老课程 | `.clearfix.video` |
+
+面板会显示它认出来的布局，比如 `布局：旧版（studywisdomh5），134 个小节`。**如果面板显示了「没识别到小节列表」，就是又改版了**，把新结构告诉我。
 
 **为什么只给 1.25 倍速？** 平台对播放速度有校验，倍速过高可能不计时长。1.25 是实测最稳的档位，比 1.0 快 25%，又不容易被抓。
 
@@ -140,22 +151,56 @@ else if (isMasteryPage()) bootMastery(); // 掌握度页：收集 + 排队
 
 ## 7. 模块 V：自动播放
 
-逻辑很短：点小节 → 等播放器就绪 → 锁倍速 → 轮询到结尾 → 下一个。
+逻辑很短：点小节 → 确认播放器真的换了源 → 锁倍速 → 轮询到结尾 → 下一个。
+
+三套布局靠一张表探测，谁先命中用谁：
 
 ```js
-const video = await waitFor(() => {
-  const v = document.querySelector('video');
-  return v && isFinite(v.duration) && v.duration > 0 ? v : null;
-}, 45000);
+const LAYOUTS = [
+  { key: 'mooc',   desc: '新版（wisdom-mooc）',     sel: '.item-box' },
+  { key: 'h5',     desc: '旧版（studywisdomh5）',   sel: '.child-main' },
+  { key: 'legacy', desc: '旧版（studyvideoh5）',    sel: '.clearfix.video' },
+];
 ```
 
-三个必须处理的点：
+判断「点击生效了」不能只看 `<video>` 存在——旧版播放器是**换源**而不是换元素，所以要比对 `currentSrc` 和 `duration` 有没有变：
+
+```js
+const changed = v.currentSrc !== before.src || Math.round(v.duration) !== before.dur;
+return (changed || v.currentTime > 3) ? v : null;
+```
+
+四个必须处理的点：
 
 | 问题 | 现象 | 处理 |
 |---|---|---|
-| 点完小节后大纲会重渲染 | 缓存的元素引用全失效，后续全部"找不到小节" | **每次点击前重新按文本查元素**，不缓存 |
-| 播放器初始化慢 | 只等 5 秒会误判失败 | 轮询 `duration > 0`，上限 45 秒 |
+| 点完小节后大纲会重渲染 | 缓存的元素引用全失效，后续全部"找不到小节" | **每次点击前重新查元素**，不缓存 |
+| 播放器初始化慢 | 只等 5 秒会误判失败 | 轮询「源变了或时长变了」，上限 45 秒 |
 | 倍速被页面改回去 | 锁不住 | 每次轮询都重新赋值 `playbackRate` |
+| 切节太快被风控 | 后续点击全部跳首页 | 节间留 20~30 秒随机空白 |
+
+## 7.5 反调试
+
+站方的反爬有两层，要分开看：
+
+| 层 | 触发条件 | 表现 | 应对 |
+|---|---|---|---|
+| `debugger` 死循环 | **只有真挂了调试器**（F12 / CDP）才生效 | 页面卡死在断点，或强制回首页 | 别开 F12；脚本里把动态代码的 `debugger` 剥掉 |
+| 行为风控 | 高频操作、异常轨迹 | 弹滑块、点击被重定向首页 | 放慢节奏、别并发、别连续刷 |
+
+第一层经常被误解成"检测到脚本"。实际上 `debugger` 语句在没有调试器时就是空操作，**它抓的是 DevTools，不是油猴**。这也是为什么早期用 CDP 驱动全部失败、而油猴能正常跑。
+
+脚本在启动时做了一层处理，把动态构造的代码里的 `debugger` 换成空语句：
+
+```js
+const Patched = function (...args) { return Native.apply(this, args.map(clean)); };
+window.Function = Patched;
+window.eval = function (code) { return nativeEval.call(window, clean(code)); };
+```
+
+静态 bundle 里写死的那份改不了，但它同样只在有调试器时才起作用，所以够用。
+
+真正的风险是第二层。实测把账号刷到风控状态的代价是：**所有课程的学习页点不动，点一下就回首页**，要等十几分钟到几小时才降级。省这点时间不值得。
 
 ## 8. 模块 M：掌握度刷分
 
@@ -342,16 +387,17 @@ for (cycle = 1..8) {
 | 现象 | 检查 |
 |---|---|
 | 面板不出现 | 地址是否匹配 `@match`；油猴里脚本是否启用 |
-| 点了没反应 | F12 看控制台有没有 `[ZHS]` 报错 |
+| 面板显示「没识别到小节列表」 | 页面结构又改了，对照上面三套布局表加一条 |
+| 点了没反应 | **先确认 F12 没开**，再看控制台有没有 `[ZHS]` 报错 |
+| 点小节被弹回首页 | 账号进了行为风控，等十几分钟到几小时，或完成滑块验证 |
 | 「拿不到 courseId」 | 先手动打开一次学习页或成绩分析页，让钩子抓到 id |
 | 「拿不到 knowledgeId，跳过」 | 悬停浮层没弹出来，页面可能改版了，看 `docs/selectors.md` |
 | 一直 0% | 错题接口可能被限流，等几分钟再跑 |
 
-自检一行：
+自检一行（F12 里跑，能直接看出布局认没认出来）：
 
 ```js
-[...document.querySelectorAll('.item-box')].length   // 学习页应 > 0
-[...document.querySelectorAll('.item-box.gray')].length  // 掌握度页 = 遗漏点数
+['.item-box', '.child-main', '.clearfix.video'].map(s => s + '=' + document.querySelectorAll(s).length)
 ```
 
 ## License

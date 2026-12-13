@@ -179,28 +179,38 @@ return (changed || v.currentTime > 3) ? v : null;
 | 倍速被页面改回去 | 锁不住 | 每次轮询都重新赋值 `playbackRate` |
 | 切节太快被风控 | 后续点击全部跳首页 | 节间留 20~30 秒随机空白 |
 
-## 7.5 反调试
+## 7.5 反调试与痕迹控制
 
-站方的反爬有两层，要分开看：
+站方的反爬有三层，要分开看：
 
 | 层 | 触发条件 | 表现 | 应对 |
 |---|---|---|---|
-| `debugger` 死循环 | **只有真挂了调试器**（F12 / CDP）才生效 | 页面卡死在断点，或强制回首页 | 别开 F12；脚本里把动态代码的 `debugger` 剥掉 |
-| 行为风控 | 高频操作、异常轨迹 | 弹滑块、点击被重定向首页 | 放慢节奏、别并发、别连续刷 |
+| `debugger` 死循环 | **只有真挂了调试器**（F12 / CDP）才生效 | 页面卡在断点，或强制回首页 | 别开 F12 |
+| 全局指纹检测 | 脚本改了 `Function` / `eval` / `XMLHttpRequest.prototype` / `fetch` | 页面行为异常、跳首页 | 一个都别碰 |
+| 行为风控 | 高频操作、异常轨迹 | 弹滑块、点击被重定向首页 | 放慢节奏、别并发 |
 
-第一层经常被误解成"检测到脚本"。实际上 `debugger` 语句在没有调试器时就是空操作，**它抓的是 DevTools，不是油猴**。这也是为什么早期用 CDP 驱动全部失败、而油猴能正常跑。
+第一层最容易被误判成"检测到脚本了"。实际上 `debugger` 语句在没有调试器时就是空操作，**它抓的是 DevTools，不是油猴**。早期用 CDP 驱动全部失败，就是这个原因。
 
-脚本在启动时做了一层处理，把动态构造的代码里的 `debugger` 换成空语句：
+**真正会被抓的是第二层。** 1.x 版本为了"反反调试"，替换过 `window.Function` 和 `window.eval`——这恰恰是最典型的自动化指纹，`Function.toString()` 立刻就不是 `[native code]`。同理还有：
 
-```js
-const Patched = function (...args) { return Native.apply(this, args.map(clean)); };
-window.Function = Patched;
-window.eval = function (code) { return nativeEval.call(window, clean(code)); };
-```
+| 痕迹 | 为什么危险 |
+|---|---|
+| `window.Function = …` | `toString()` 露馅，且是脱壳脚本的标配动作 |
+| `XMLHttpRequest.prototype.open = …` | 原型被改，一行就能验 |
+| `window.fetch = …` | 同上 |
+| `window.__XXX` 全局变量 | 枚举 `window` 就能扫到 |
+| `#zhs-panel` 之类固定 id | DOM 里直接可见 |
 
-静态 bundle 里写死的那份改不了，但它同样只在有调试器时才起作用，所以够用。
+2.0 全部去掉，改成：
 
-真正的风险是第二层。实测把账号刷到风控状态的代价是：**所有课程的学习页点不动，点一下就回首页**，要等十几分钟到几小时才降级。省这点时间不值得。
+| 需求 | 1.x 的做法 | 2.0 的做法 |
+|---|---|---|
+| 拿 `courseId` / `recruitId` | 挂 fetch/XHR 钩子 | 读 `performance.getEntriesByType('resource')` |
+| 反调试 | 替换 `Function` / `eval` | 不处理——不开 F12 本来就不触发 |
+| 脚本状态 | `window.__ZHS` | 闭包，什么都不挂 |
+| 面板 | 普通 div + id | `attachShadow({ mode: 'closed' })`，页面侧 `shadowRoot` 为 null |
+
+`@run-at` 也从 `document-start` 退回 `document-idle`：不抢在页面脚本前面动全局，看不出先后顺序。
 
 ## 8. 模块 M：掌握度刷分
 
@@ -245,16 +255,19 @@ gray 元素 = 遗漏点
 | `studyservice-api` 网关 | `{"code":-1,"message":"系统发生了不可预期的错误了"}` |
 | `aistudy` 网关 | 404 |
 
-最后用最土的办法解决：**在 `document-start` 挂 fetch / XHR 钩子，扫页面自己发的请求**。页面加载时会调 `get-base-config?courseId=...&recruitId=...`，参数就在 URL 上。
+最后用最省事也最不扎眼的办法解决：**读 `performance.getEntriesByType('resource')`**。页面加载时会调 `get-base-config?courseId=...&recruitId=...`，URL 会留在资源计时缓冲里，直接翻就行。
 
 ```js
-window.fetch = function (...a) {
-  sniff(typeof a[0] === 'string' ? a[0] : a[0].url);
-  return of.apply(this, a);
-};
+for (const e of performance.getEntriesByType('resource')) {
+  const c = /courseId=(\d{5,})/.exec(e.name);
+  const r = /recruitId=(\d{3,})/.exec(e.name);
+  if (c && r) return { courseId: +c[1], recruitId: +r[1] };
+}
 ```
 
-拿到后存 localStorage，之后直接读缓存。`@run-at` 必须是 `document-start`，否则钩子装上时请求已经发完了——这个坑我踩过一次。
+拿到后存 localStorage，之后直接读缓存。
+
+> 早先版本是挂 `fetch` / `XHR` 钩子嗅探的，能work，但那等于在 `XMLHttpRequest.prototype` 上留指纹，是检测器最爱查的地方。换成 `performance` 只读，风险小一个量级。
 
 ## 9. 四个接口
 
